@@ -1,0 +1,6 @@
+{
+  "name": "Achievers Ai",
+  "description": "An all-in-one AI command workspace with an animated live companion for deep link inspection, high-edge client scouting, and max-level content creation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
