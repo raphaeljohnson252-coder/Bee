@@ -1,5 +1,5 @@
 import { ThinkingLevel, Type } from '@google/genai';
-import { FAST_MODEL, generateContentResilient, parseStructuredJson } from './gemini.js';
+import { DEEP_MODEL, FAST_MODEL, generateContentResilient, parseStructuredJson } from './gemini.js';
 import type {
   GeneratedImageAsset,
   GeneratedVideoReel,
@@ -12,6 +12,13 @@ const RATIO_DIMENSIONS: Record<MediaAspectRatio, { w: number; h: number }> = {
   '16:9': { w: 1280, h: 720 },
   '9:16': { w: 720, h: 1280 },
   '4:3': { w: 1120, h: 840 },
+};
+
+const FLUX_DIMENSIONS: Record<MediaAspectRatio, { width: number; height: number }> = {
+  '1:1': { width: 1024, height: 1024 },
+  '16:9': { width: 1024, height: 576 },
+  '9:16': { width: 576, height: 1024 },
+  '4:3': { width: 1024, height: 768 },
 };
 
 /**
@@ -35,7 +42,6 @@ export function sanitizeSvgMarkup(raw: string, aspectRatio: MediaAspectRatio): s
     .replace(/javascript:/gi, '')
     .replace(/url\(\s*['"]?\s*(?:https?:|data:|javascript:)[^)]*\)/gi, 'none');
 
-  // Ensure root <svg> has proper xmlns and viewBox
   svg = svg.replace(/<svg([^>]*)>/i, (_full, attrs: string) => {
     const cleanedAttrs = attrs
       .replace(/\s(?:width|height|xmlns|viewBox)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
@@ -46,33 +52,150 @@ export function sanitizeSvgMarkup(raw: string, aspectRatio: MediaAspectRatio): s
   return svg;
 }
 
+function makeShortTitle(prompt: string): string {
+  const cleaned = prompt
+    .replace(/^(create|generate|make|draw|paint|design|render)\s+(an?\s+|me\s+an?\s+)?(image|picture|photo|illustration|artwork|graphic)\s*(of|about|showing|for)?\s*/i, '')
+    .replace(/[^a-zA-Z0-9\s'-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'Generated Image';
+  return cleaned
+    .split(' ')
+    .slice(0, 5)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+/**
+ * Photorealistic raster image generation using Hugging Face Inference (FLUX.1-schnell)
+ * whenever the user configures a free HF_TOKEN in their environment variables.
+ */
+async function tryGenerateFluxRasterImage(
+  prompt: string,
+  aspectRatio: MediaAspectRatio
+): Promise<GeneratedImageAsset | null> {
+  const hfToken = (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
+  if (!hfToken) return null;
+
+  const { width, height } = FLUX_DIMENSIONS[aspectRatio] || FLUX_DIMENSIONS['1:1'];
+
+  // Enrich short user prompts into rich photographic/artistic prompts for FLUX
+  let enhancedPrompt = prompt;
+  try {
+    const { response } = await generateContentResilient({
+      model: FAST_MODEL,
+      contents: `Rewrite this short image request into one vivid, detailed, photorealistic image-generation prompt (35-65 words) with lighting, camera lens/composition, textures, and color atmosphere. Return ONLY the rewritten prompt text, no quotes or labels.\n\nUser request: ${prompt}`,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+    });
+    const candidate = (response.text || '').trim().replace(/^["']|["']$/g, '');
+    if (candidate.length >= 15 && candidate.length <= 600) {
+      enhancedPrompt = candidate;
+    }
+  } catch {
+    // Use original prompt if rewrite fails
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 35_000);
+  try {
+    const res = await fetch(
+      'https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hfToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'image/jpeg',
+        },
+        body: JSON.stringify({
+          inputs: enhancedPrompt,
+          parameters: { width, height },
+        }),
+        signal: controller.signal,
+      }
+    );
+
+    if (!res.ok) {
+      console.warn('[Achievers Ai FLUX] HTTP', res.status);
+      return null;
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.startsWith('image/')) {
+      console.warn('[Achievers Ai FLUX] Unexpected content-type:', contentType);
+      return null;
+    }
+
+    const arrayBuffer = await res.arrayBuffer();
+    if (arrayBuffer.byteLength < 1024) {
+      return null;
+    }
+
+    const mimeType = contentType.split(';')[0] || 'image/jpeg';
+    const base64 = Buffer.from(arrayBuffer).toString('base64');
+
+    return {
+      id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      prompt,
+      aspectRatio,
+      title: makeShortTitle(prompt),
+      caption: enhancedPrompt.slice(0, 180),
+      imageDataUrl: `data:${mimeType};base64,${base64}`,
+      provider: 'flux',
+      createdAt: Date.now(),
+    };
+  } catch (err) {
+    console.warn('[Achievers Ai FLUX] Request failed:', err instanceof Error ? err.message : err);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function generateVisualGraphic(
   prompt: string,
   aspectRatio: MediaAspectRatio = '1:1'
 ): Promise<GeneratedImageAsset> {
+  // Priority 1: True photorealistic FLUX raster image when HF_TOKEN is configured
+  const fluxResult = await tryGenerateFluxRasterImage(prompt, aspectRatio);
+  if (fluxResult) {
+    return fluxResult;
+  }
+
+  // Priority 2: High-craft organic Bezier editorial illustration fallback (zero extra keys required)
   const { w, h } = RATIO_DIMENSIONS[aspectRatio] || RATIO_DIMENSIONS['1:1'];
 
-  const instruction = `You are an elite visual art director and SVG illustrator.
-Create a rich, publication-grade, layered SVG illustration / graphic artwork for the user's prompt.
+  const instruction = `You are a master editorial illustrator in the style of Charley Harper, Studio Ghibli backgrounds, and Malika Favre.
+Create a richly detailed, cohesive, organic SVG illustration for the user's prompt.
 
-Requirements:
+Strict visual quality rules:
 - Canvas viewBox MUST be "0 0 ${w} ${h}".
-- Use rich <defs> with multi-stop <linearGradient>, <radialGradient>, layered depth (background atmosphere, mid-ground scenery/forms, detailed focal subject, highlights, subtle accents).
-- Compose 15-28 crisp SVG elements (<path>, <circle>, <rect>, <polygon>, <ellipse>, <g>) so it looks like a polished editorial artwork or brand poster. Keep SVG clean and concise (under 4500 characters).
-- NEVER use <script>, <foreignObject>, external image URLs, or event attributes.
-- Return ONLY valid JSON with:
+- NEVER draw crude triangles, stiff polygons, disconnected floating shapes, or stick figures!
+- Use smooth cubic and quadratic Bezier curves (<path d="M... C... S... Q... Z">) with accurate, recognizable anatomy and natural proportions for the subject (animals, people, objects, landscapes).
+- Build 5 clear visual depth layers in order:
+  1. Atmospheric sky/backdrop gradient with subtle soft glow or sun/clouds.
+  2. Distant depth scenery (soft mountains, bokeh hills, foliage, horizon mist).
+  3. Mid-ground anchoring element (e.g., natural branch with leaves, architectural frame, table, shoreline) so the subject feels grounded in a real scene, never floating in empty space.
+  4. Hero subject with multi-tone shading, overlapping contours, subtle shadows, crisp eye highlights/details, and natural textures (e.g. layered feathers, fur tufts, reflections).
+  5. Foreground framing accents and gentle rim-light highlights.
+- Use a harmonious curated color palette with multi-stop <linearGradient> and <radialGradient> inside <defs> (avoid garish neon colors unless requested).
+- Compose 35 to 65 purposeful SVG elements cleanly within ~8500 characters.
+- NEVER use <script>, <foreignObject>, external URLs, or event handler attributes.
+- Return ONLY valid JSON:
   {
     "title": "Short 2-5 word artwork title",
-    "caption": "One-sentence description of the visual created",
+    "caption": "One-sentence description of the illustration",
     "svg": "<svg xmlns=\\"http://www.w3.org/2000/svg\\" viewBox=\\"0 0 ${w} ${h}\\">...</svg>"
   }`;
 
   const { response } = await generateContentResilient({
-    model: FAST_MODEL,
-    contents: `Prompt: ${prompt}\nAspect ratio: ${aspectRatio} (${w}x${h})`,
+    model: DEEP_MODEL,
+    contents: `Create a detailed, recognizable, organic editorial illustration of: ${prompt}\nAspect ratio: ${aspectRatio} (${w}x${h})`,
     config: {
       systemInstruction: instruction,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -100,9 +223,10 @@ Requirements:
     id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     prompt,
     aspectRatio,
-    title: parsed.title?.trim() || 'Generated Visual',
-    caption: parsed.caption?.trim() || `Custom visual created for "${prompt.slice(0, 80)}"`,
+    title: parsed.title?.trim() || makeShortTitle(prompt),
+    caption: parsed.caption?.trim() || `Editorial illustration created for "${prompt.slice(0, 80)}"`,
     svgMarkup,
+    provider: 'vector',
     createdAt: Date.now(),
   };
 }

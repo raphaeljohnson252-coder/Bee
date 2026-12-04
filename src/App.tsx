@@ -751,13 +751,22 @@ export default function App() {
         throw new Error('Microphone access is not supported in this browser.');
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/mp4')
-        ? 'audio/mp4'
-        : 'audio/webm';
+      const mimeCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+      ];
+      const supportedMime =
+        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+          ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
 
-      const recorder = new MediaRecorder(stream, { mimeType: preferredMime });
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
+      const actualMime = recorder.mimeType || supportedMime || 'audio/webm';
       audioChunksRef.current = [];
 
       recorder.ondataavailable = (ev) => {
@@ -785,8 +794,11 @@ export default function App() {
           return;
         }
 
-        const blob = new Blob(chunks, { type: preferredMime });
-        if (blob.size < 400) return;
+        const blob = new Blob(chunks, { type: actualMime });
+        if (blob.size < 200) {
+          setError('Voice recording was too short. Hold or speak for at least 1 second.');
+          return;
+        }
 
         setIsTranscribing(true);
         setActivity({
@@ -811,7 +823,7 @@ export default function App() {
           const res = await apiFetch('/api/voice/transcribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audioBase64: base64, mimeType: preferredMime }),
+            body: JSON.stringify({ audioBase64: base64, mimeType: actualMime }),
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Voice transcription failed.');
@@ -842,7 +854,7 @@ export default function App() {
       };
 
       mediaRecorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
       setIsRecording(true);
       setRecordSeconds(0);
       recordTimerRef.current = window.setInterval(() => {
@@ -880,11 +892,17 @@ export default function App() {
     if (speakingMsgId === msgId) {
       activeAudioRef.current?.pause();
       activeAudioRef.current = null;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
       setSpeakingMsgId(null);
       return;
     }
 
     activeAudioRef.current?.pause();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
     setSpeakingMsgId(msgId);
     try {
       const res = await apiFetch('/api/voice/speak', {
@@ -900,9 +918,25 @@ export default function App() {
       audio.onended = () => setSpeakingMsgId(null);
       audio.onerror = () => setSpeakingMsgId(null);
       await audio.play();
-    } catch (err) {
+    } catch {
+      // Fallback to native browser speech synthesis so Read Aloud works even on restricted free keys
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const cleanText = content
+          .replace(/```[\s\S]*?```/g, ' ')
+          .replace(/[#*_`>~[\]()]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 1200);
+        if (cleanText) {
+          const utter = new SpeechSynthesisUtterance(cleanText);
+          utter.onend = () => setSpeakingMsgId(null);
+          utter.onerror = () => setSpeakingMsgId(null);
+          window.speechSynthesis.speak(utter);
+          return;
+        }
+      }
       setSpeakingMsgId(null);
-      setError(err instanceof Error ? err.message : 'Voice playback failed.');
+      setError('Voice playback is temporarily unavailable.');
     }
   }
 

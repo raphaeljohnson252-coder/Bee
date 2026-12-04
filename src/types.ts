@@ -16,7 +16,9 @@ export interface GeneratedImageAsset {
   aspectRatio: MediaAspectRatio;
   title: string;
   caption: string;
-  svgMarkup: string;
+  imageDataUrl?: string;
+  svgMarkup?: string;
+  provider?: 'flux' | 'vector';
   createdAt: number;
 }
 

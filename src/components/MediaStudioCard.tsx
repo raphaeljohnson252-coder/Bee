@@ -23,24 +23,42 @@ const EXPORT_DIMS: Record<GeneratedImageAsset['aspectRatio'], { w: number; h: nu
 export function GeneratedImageCard({ asset }: { asset: GeneratedImageAsset }) {
   const [downloading, setDownloading] = useState(false);
 
-  // Render strictly via Blob URL inside <img> so zero untrusted SVG DOM is ever injected
+  const isRaster = Boolean(asset.imageDataUrl && asset.imageDataUrl.startsWith('data:image/'));
+
+  // Render vector fallback strictly via Blob URL inside <img> so zero untrusted SVG DOM is ever injected
   const svgUrl = useMemo(() => {
+    if (isRaster || !asset.svgMarkup) return null;
     const blob = new Blob([asset.svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
     return URL.createObjectURL(blob);
-  }, [asset.svgMarkup]);
+  }, [isRaster, asset.svgMarkup]);
 
   useEffect(() => {
-    return () => URL.revokeObjectURL(svgUrl);
+    return () => {
+      if (svgUrl) URL.revokeObjectURL(svgUrl);
+    };
   }, [svgUrl]);
 
+  const displaySrc = isRaster ? asset.imageDataUrl! : svgUrl || '';
+  const safeBaseName = asset.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual';
+
   function handleDownloadSvg() {
+    if (!svgUrl) return;
     const a = document.createElement('a');
     a.href = svgUrl;
-    a.download = `${asset.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}.svg`;
+    a.download = `${safeBaseName}.svg`;
     a.click();
   }
 
-  function handleDownloadPng() {
+  function handleDownloadImage() {
+    if (isRaster && asset.imageDataUrl) {
+      const ext = asset.imageDataUrl.includes('image/png') ? 'png' : 'jpg';
+      const a = document.createElement('a');
+      a.href = asset.imageDataUrl;
+      a.download = `${safeBaseName}.${ext}`;
+      a.click();
+      return;
+    }
+    if (!svgUrl) return;
     setDownloading(true);
     const img = new Image();
     img.onload = () => {
@@ -55,7 +73,7 @@ export function GeneratedImageCard({ asset }: { asset: GeneratedImageAsset }) {
           const pngUrl = canvas.toDataURL('image/png');
           const a = document.createElement('a');
           a.href = pngUrl;
-          a.download = `${asset.title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}.png`;
+          a.download = `${safeBaseName}.png`;
           a.click();
         }
       } finally {
@@ -72,10 +90,10 @@ export function GeneratedImageCard({ asset }: { asset: GeneratedImageAsset }) {
         className={`w-full ${ASPECT_CLASSES[asset.aspectRatio]} rounded-2xl overflow-hidden border border-[#EAECEF] bg-[#F9FAFB]`}
       >
         <img
-          src={svgUrl}
+          src={displaySrc}
           alt={asset.title}
           referrerPolicy="no-referrer"
-          className="w-full h-full object-contain block"
+          className={`w-full h-full ${isRaster ? 'object-cover' : 'object-contain'} block`}
         />
       </div>
 
@@ -91,19 +109,21 @@ export function GeneratedImageCard({ asset }: { asset: GeneratedImageAsset }) {
           <button
             type="button"
             disabled={downloading}
-            onClick={handleDownloadPng}
+            onClick={handleDownloadImage}
             className="inline-flex items-center gap-1 font-medium text-[#111827] hover:underline disabled:opacity-50 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{downloading ? 'Rendering...' : 'PNG'}</span>
+            <span>{downloading ? 'Rendering...' : isRaster ? 'Download' : 'PNG'}</span>
           </button>
-          <button
-            type="button"
-            onClick={handleDownloadSvg}
-            className="text-[#6B7280] hover:text-[#111827] hover:underline cursor-pointer"
-          >
-            SVG
-          </button>
+          {!isRaster && svgUrl && (
+            <button
+              type="button"
+              onClick={handleDownloadSvg}
+              className="text-[#6B7280] hover:text-[#111827] hover:underline cursor-pointer"
+            >
+              SVG
+            </button>
+          )}
         </div>
       </div>
     </div>

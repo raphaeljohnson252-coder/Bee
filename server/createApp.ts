@@ -10,6 +10,7 @@ import {
   generateContentStreamResilient,
   getGeminiClient,
   getTtsGeminiClient,
+  isAuthKeyError,
   parseStructuredJson,
   selectModelAndThinking,
 } from './gemini.js';
@@ -73,12 +74,46 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/webm',
   'audio/webm;codecs=opus',
   'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
   'audio/mpeg',
   'audio/mp3',
   'audio/wav',
   'audio/ogg',
   'audio/ogg;codecs=opus',
 ]);
+
+function normalizeAudioMime(rawMime: string): string | null {
+  const normalized = String(rawMime || 'audio/webm').toLowerCase().trim();
+  const base = normalized.split(';')[0].trim();
+  if (!ALLOWED_AUDIO_MIMES.has(normalized) && !ALLOWED_AUDIO_MIMES.has(base)) {
+    return null;
+  }
+  if (base === 'audio/m4a' || base === 'audio/x-m4a') return 'audio/mp4';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base || 'audio/webm';
+}
+
+function wrapPcmAsWav(pcmBuffer: Buffer, sampleRate = 24000, channels = 1, bitDepth = 16): Buffer {
+  const byteRate = (sampleRate * channels * bitDepth) / 8;
+  const blockAlign = (channels * bitDepth) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcmBuffer.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitDepth, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcmBuffer.length, 40);
+  return Buffer.concat([header, pcmBuffer]);
+}
 
 export async function executeScheduledJob(
   job: ScheduledJob,
@@ -413,8 +448,8 @@ export function createApp() {
         audioBase64?: string;
         mimeType?: string;
       };
-      if (!audioBase64 || typeof audioBase64 !== 'string') {
-        res.status(400).json({ error: 'No audio recording was received.' });
+      if (!audioBase64 || typeof audioBase64 !== 'string' || audioBase64.length < 100) {
+        res.status(400).json({ error: 'Audio recording was empty or too short. Please try speaking again.' });
         return;
       }
       if (audioBase64.length > 10 * 1024 * 1024) {
@@ -424,27 +459,45 @@ export function createApp() {
         return;
       }
 
-      const normalizedMime = String(mimeType).toLowerCase().trim();
-      const baseMime = normalizedMime.split(';')[0];
-      if (!ALLOWED_AUDIO_MIMES.has(normalizedMime) && !ALLOWED_AUDIO_MIMES.has(baseMime)) {
+      const safeMime = normalizeAudioMime(mimeType);
+      if (!safeMime) {
         res.status(400).json({ error: 'Unsupported audio format.' });
         return;
       }
 
       const ai = getGeminiClient();
-      const response = await ai.models.generateContent({
-        model: TRANSCRIBE_MODEL,
-        contents: {
-          parts: [
-            { inlineData: { mimeType: baseMime || 'audio/webm', data: audioBase64 } },
-            {
-              text: 'Transcribe this audio accurately. Return only the spoken words with clean punctuation, no commentary.',
-            },
-          ],
-        },
-      });
+      const contents = {
+        parts: [
+          { inlineData: { mimeType: safeMime, data: audioBase64 } },
+          {
+            text: 'Transcribe this audio accurately. Return only the spoken words with clean punctuation, no commentary.',
+          },
+        ],
+      };
 
-      const transcript = (response.text || '').trim();
+      const candidateModels = [TRANSCRIBE_MODEL, FAST_MODEL, 'gemini-2.5-flash'];
+      let responseText = '';
+      let lastError: unknown = null;
+
+      for (const model of candidateModels) {
+        try {
+          const response = await ai.models.generateContent({ model, contents });
+          responseText = (response.text || '').trim();
+          lastError = null;
+          break;
+        } catch (err) {
+          lastError = err;
+          if (isAuthKeyError(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (lastError) {
+        throw lastError;
+      }
+
+      const transcript = responseText.trim();
       if (!transcript) {
         res.status(422).json({ error: 'Could not detect clear speech. Please try again.' });
         return;
@@ -473,38 +526,69 @@ export function createApp() {
       }
 
       const ttsAi = getTtsGeminiClient();
-      const response = await ttsAi.models.generateContent({
-        model: TTS_MODEL,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: cleaned,
-                speechMetadata: {
-                  style: 'Warm, clear, friendly personal assistant',
+      let inlineAudio: { data?: string; mimeType?: string } | undefined;
+
+      try {
+        const response = await ttsAi.models.generateContent({
+          model: TTS_MODEL,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: cleaned,
+                  speechMetadata: {
+                    style: 'Warm, clear, friendly personal assistant',
+                  },
                 },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Kore' },
               },
-            ],
-          },
-        ],
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: 'Kore' },
             },
           },
-        },
-      });
+        });
+        inlineAudio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      } catch (primaryErr) {
+        if (isAuthKeyError(primaryErr)) {
+          throw primaryErr;
+        }
+        // Fallback for standard public Gemini keys that expose gemini-2.5-flash-preview-tts
+        const fallbackRes = await ttsAi.models.generateContent({
+          model: 'gemini-2.5-flash-preview-tts',
+          contents: [{ role: 'user', parts: [{ text: cleaned }] }],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Kore' },
+              },
+            },
+          },
+        });
+        inlineAudio = fallbackRes.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      }
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!base64Audio) {
+      if (!inlineAudio?.data) {
         res.status(502).json({ error: 'Voice synthesis returned empty audio.' });
         return;
       }
 
-      res.json({ audioBase64: base64Audio, mimeType: 'audio/wav' });
+      let finalBase64 = inlineAudio.data;
+      const rawMime = (inlineAudio.mimeType || 'audio/wav').toLowerCase();
+      if (rawMime.includes('l16') || rawMime.includes('pcm')) {
+        const rateMatch = rawMime.match(/rate=(\d+)/);
+        const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+        const wavBuf = wrapPcmAsWav(Buffer.from(inlineAudio.data, 'base64'), sampleRate);
+        finalBase64 = wavBuf.toString('base64');
+      }
+
+      res.json({ audioBase64: finalBase64, mimeType: 'audio/wav' });
     } catch (error) {
       const formatted = formatGeminiError(error);
       res.status(formatted.status).json({ error: formatted.message });
