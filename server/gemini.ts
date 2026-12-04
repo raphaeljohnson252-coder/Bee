@@ -101,6 +101,18 @@ export function markSearchToolsRateLimited(): void {
   searchToolsBlockedUntil = Date.now() + TOOL_COOLDOWN_MS;
 }
 
+export function isModelNotFoundError(error: unknown): boolean {
+  const msg = getErrorText(error);
+  return msg.includes('not_found') || msg.includes('404') || msg.includes('is not found');
+}
+
+export function isAuthKeyError(error: unknown): boolean {
+  const msg = getErrorText(error);
+  return msg.includes('api_key_invalid') || msg.includes('api key not valid');
+}
+
+const PUBLIC_FALLBACK_MODEL = 'gemini-2.5-flash';
+
 export function adaptParamsForModel(
   params: GenerateContentParameters,
   model: string,
@@ -111,13 +123,17 @@ export function adaptParamsForModel(
     delete baseConfig.tools;
   }
 
-  // Ensure thinkingLevel is valid for the target model
-  const requestedLevel = baseConfig.thinkingConfig?.thinkingLevel;
-  if (model === FAST_MODEL && requestedLevel === ThinkingLevel.XHIGH) {
-    baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-  }
-  if (model === DEEP_MODEL && requestedLevel === ThinkingLevel.MINIMAL) {
-    baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  // Ensure thinkingConfig matches the target model capabilities
+  if (model === PUBLIC_FALLBACK_MODEL) {
+    delete baseConfig.thinkingConfig;
+  } else {
+    const requestedLevel = baseConfig.thinkingConfig?.thinkingLevel;
+    if (model === FAST_MODEL && requestedLevel === ThinkingLevel.XHIGH) {
+      baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+    }
+    if (model === DEEP_MODEL && requestedLevel === ThinkingLevel.MINIMAL) {
+      baseConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+    }
   }
 
   return {
@@ -130,7 +146,7 @@ export function adaptParamsForModel(
 /**
  * Fast, resilient non-streaming generation:
  * - Respects search-tool cooldown to eliminate wasted 429 round-trips
- * - Immediately fails over to FAST_MODEL on 503 overload spikes
+ * - Immediately fails over on 503 overload spikes or unavailable model/tool errors
  */
 export async function generateContentResilient(
   params: GenerateContentParameters
@@ -148,10 +164,13 @@ export async function generateContentResilient(
       );
       return { response, degradedTools: false };
     } catch (err) {
+      if (isAuthKeyError(err)) {
+        throw err;
+      }
       if (isQuotaOrRateLimitError(err)) {
         markSearchToolsRateLimited();
-      } else if (!isTransientUnavailableError(err)) {
-        throw err;
+      } else if (!isTransientUnavailableError(err) && !isModelNotFoundError(err)) {
+        markSearchToolsRateLimited();
       }
     }
   }
@@ -163,6 +182,15 @@ export async function generateContentResilient(
     );
     return { response, degradedTools: hasTools };
   } catch (err) {
+    if (isAuthKeyError(err)) {
+      throw err;
+    }
+    if (isModelNotFoundError(err)) {
+      const response = await ai.models.generateContent(
+        adaptParamsForModel(params, PUBLIC_FALLBACK_MODEL, true)
+      );
+      return { response, degradedTools: hasTools };
+    }
     if (!isQuotaOrRateLimitError(err) && !isTransientUnavailableError(err)) {
       throw err;
     }
@@ -179,10 +207,20 @@ export async function generateContentResilient(
         }
       }
     }
-    const response = await ai.models.generateContent(
-      adaptParamsForModel(params, fallbackModel, true)
-    );
-    return { response, degradedTools: hasTools };
+    try {
+      const response = await ai.models.generateContent(
+        adaptParamsForModel(params, fallbackModel, true)
+      );
+      return { response, degradedTools: hasTools };
+    } catch (fallbackErr) {
+      if (isModelNotFoundError(fallbackErr)) {
+        const response = await ai.models.generateContent(
+          adaptParamsForModel(params, PUBLIC_FALLBACK_MODEL, true)
+        );
+        return { response, degradedTools: hasTools };
+      }
+      throw fallbackErr;
+    }
   }
 }
 
@@ -208,10 +246,13 @@ export async function generateContentStreamResilient(
       );
       return { stream, degradedTools: false };
     } catch (err) {
+      if (isAuthKeyError(err)) {
+        throw err;
+      }
       if (isQuotaOrRateLimitError(err)) {
         markSearchToolsRateLimited();
-      } else if (!isTransientUnavailableError(err)) {
-        throw err;
+      } else if (!isTransientUnavailableError(err) && !isModelNotFoundError(err)) {
+        markSearchToolsRateLimited();
       }
     }
   }
@@ -222,13 +263,32 @@ export async function generateContentStreamResilient(
     );
     return { stream, degradedTools: hasTools };
   } catch (err) {
+    if (isAuthKeyError(err)) {
+      throw err;
+    }
+    if (isModelNotFoundError(err)) {
+      const stream = await ai.models.generateContentStream(
+        adaptParamsForModel(params, PUBLIC_FALLBACK_MODEL, true)
+      );
+      return { stream, degradedTools: hasTools };
+    }
     if (!isQuotaOrRateLimitError(err) && !isTransientUnavailableError(err)) {
       throw err;
     }
-    const stream = await ai.models.generateContentStream(
-      adaptParamsForModel(params, fallbackModel, true)
-    );
-    return { stream, degradedTools: hasTools };
+    try {
+      const stream = await ai.models.generateContentStream(
+        adaptParamsForModel(params, fallbackModel, true)
+      );
+      return { stream, degradedTools: hasTools };
+    } catch (fallbackErr) {
+      if (isModelNotFoundError(fallbackErr)) {
+        const stream = await ai.models.generateContentStream(
+          adaptParamsForModel(params, PUBLIC_FALLBACK_MODEL, true)
+        );
+        return { stream, degradedTools: hasTools };
+      }
+      throw fallbackErr;
+    }
   }
 }
 
