@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { NextFunction, Request, Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { runWithWorkspaceScope, type WorkspaceContext } from './workspaceScope.ts';
+import { runWithWorkspaceScope, type WorkspaceContext } from './workspaceScope.js';
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -16,6 +16,7 @@ function loadFirebaseProjectId(): string {
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
     path.resolve(__dir, '..', 'firebase-applet-config.json'),
+    path.resolve(__dir, '..', '..', 'firebase-applet-config.json'),
   ];
   for (const configPath of candidates) {
     try {

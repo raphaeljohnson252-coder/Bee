@@ -4,7 +4,7 @@ import type {
   MemoryRecord,
   PersonaFiles,
   ScheduledJob,
-} from '../src/types.ts';
+} from '../src/types.js';
 
 /**
  * Implements the exact Blueprint Appendix (Page 11) prompt assembly order:

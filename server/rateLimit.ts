@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { AuthenticatedRequest } from './authMiddleware.ts';
+import type { AuthenticatedRequest } from './authMiddleware.js';
 
 interface RateRule {
   bucket: string;

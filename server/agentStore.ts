@@ -10,8 +10,8 @@ import type {
   ScheduledJob,
   WorkspaceArtifact,
   WorkspaceSnapshot,
-} from '../src/types.ts';
-import { getScopedWorkspaceRoot } from './workspaceScope.ts';
+} from '../src/types.js';
+import { getScopedWorkspaceRoot } from './workspaceScope.js';
 
 function workspacePaths() {
   const root = getScopedWorkspaceRoot();

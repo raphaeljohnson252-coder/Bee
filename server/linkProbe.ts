@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import type { LinkTechnicalProbe } from '../src/types.ts';
+import type { LinkTechnicalProbe } from '../src/types.js';
 
 const MAX_REDIRECTS = 3;
 const FETCH_TIMEOUT_MS = 8000;

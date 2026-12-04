@@ -15,9 +15,9 @@ import {
   getTtsGeminiClient,
   parseStructuredJson,
   selectModelAndThinking,
-} from './server/gemini.ts';
-import { generateMotionVideoReel, generateVisualGraphic } from './server/mediaStudio.ts';
-import { probeUrl, validatePublicUrl } from './server/linkProbe.ts';
+} from './server/gemini.js';
+import { generateMotionVideoReel, generateVisualGraphic } from './server/mediaStudio.js';
+import { probeUrl, validatePublicUrl } from './server/linkProbe.js';
 import {
   appendAuditEntry,
   appendDailyNote,
@@ -39,25 +39,25 @@ import {
   slugify,
   updatePersonaFile,
   upsertMemoryRecords,
-} from './server/agentStore.ts';
-import { buildFlintSystemPrompt } from './server/promptBuilder.ts';
-import { deleteVaultSecret, readVaultSecret, storeVaultSecret } from './server/vault.ts';
+} from './server/agentStore.js';
+import { buildFlintSystemPrompt } from './server/promptBuilder.js';
+import { deleteVaultSecret, readVaultSecret, storeVaultSecret } from './server/vault.js';
 import {
   issueLocalSessionToken,
   requireSignedInAccount,
   requireWorkspaceAuth,
-} from './server/authMiddleware.ts';
+} from './server/authMiddleware.js';
 import {
   chatRateLimiter,
   localSessionRateLimiter,
   mediaRateLimiter,
   voiceRateLimiter,
   workspaceRateLimiter,
-} from './server/rateLimit.ts';
+} from './server/rateLimit.js';
 import {
   listExistingWorkspaceKeys,
   runWithWorkspaceScope,
-} from './server/workspaceScope.ts';
+} from './server/workspaceScope.js';
 import type {
   ApprovalRequest,
   CustomConnector,
@@ -69,7 +69,7 @@ import type {
   MemoryRecordType,
   ScheduledJob,
   WorkspaceArtifact,
-} from './src/types.ts';
+} from './src/types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

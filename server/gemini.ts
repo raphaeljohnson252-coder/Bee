@@ -4,7 +4,7 @@ import {
   type GenerateContentParameters,
   type GenerateContentResponse,
 } from '@google/genai';
-import type { GroundingSource } from '../src/types.ts';
+import type { GroundingSource } from '../src/types.js';
 
 export const FAST_MODEL = 'gemini-3.1-flash-lite';
 export const DEEP_MODEL = 'gemini-4-hydrogen';

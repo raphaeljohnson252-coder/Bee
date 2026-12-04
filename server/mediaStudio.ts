@@ -1,11 +1,11 @@
 import { ThinkingLevel, Type } from '@google/genai';
-import { FAST_MODEL, generateContentResilient, parseStructuredJson } from './gemini.ts';
+import { FAST_MODEL, generateContentResilient, parseStructuredJson } from './gemini.js';
 import type {
   GeneratedImageAsset,
   GeneratedVideoReel,
   GeneratedVideoScene,
   MediaAspectRatio,
-} from '../src/types.ts';
+} from '../src/types.js';
 
 const RATIO_DIMENSIONS: Record<MediaAspectRatio, { w: number; h: number }> = {
   '1:1': { w: 1024, h: 1024 },

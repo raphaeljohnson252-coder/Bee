@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { getScopedWorkspaceRoot, getWorkspaceContext } from './workspaceScope.ts';
+import { getScopedWorkspaceRoot, getWorkspaceContext } from './workspaceScope.js';
 
 const MASTER_VAULT_DIR = process.env.VERCEL
   ? path.join('/tmp', 'achievers_workspace', '.vault_master')
