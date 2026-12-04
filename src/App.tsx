@@ -6,7 +6,6 @@ import {
   doc,
   getDoc,
   getDocs,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -238,8 +237,13 @@ export default function App() {
       try {
         const profileRef = doc(db, 'users', uid);
         const profileSnap = await getDoc(profileRef);
-        const safeName = (currentUser.displayName || 'Achiever').slice(0, 80);
-        const safePhoto = (currentUser.photoURL || '').slice(0, 512);
+        const rawName = (
+          currentUser.displayName ||
+          currentUser.email?.split('@')[0] ||
+          'Achiever'
+        ).trim();
+        const safeName = (rawName || 'Achiever').slice(0, 80);
+        const safePhoto = (currentUser.photoURL || '').trim().slice(0, 512);
 
         if (!profileSnap.exists()) {
           await setDoc(profileRef, {
@@ -252,13 +256,14 @@ export default function App() {
           });
         }
 
-        if (currentUser.email) {
+        const safeEmail = (currentUser.email || '').trim().slice(0, 254);
+        if (safeEmail.length >= 3) {
           const privateRef = doc(db, 'users', uid, 'private', 'info');
           const privateSnap = await getDoc(privateRef);
           if (!privateSnap.exists()) {
             await setDoc(privateRef, {
               uid,
-              email: currentUser.email.slice(0, 254),
+              email: safeEmail,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -273,18 +278,11 @@ export default function App() {
         }
       }
 
-      // Ensure Main chat thread exists and hydrate threads
+      // Ensure Main chat thread exists and hydrate threads (no composite index required)
       try {
-        const threadsQuery = query(
-          collection(db, 'users', uid, 'threads'),
-          where('uid', '==', uid),
-          orderBy('updatedAt', 'desc')
-        );
-        const threadsSnap = await getDocs(threadsQuery);
-        if (cancelled) return;
-
-        if (threadsSnap.empty) {
-          const mainRef = doc(db, 'users', uid, 'threads', 'main_chat');
+        const mainRef = doc(db, 'users', uid, 'threads', 'main_chat');
+        const mainSnap = await getDoc(mainRef);
+        if (!mainSnap.exists()) {
           await setDoc(mainRef, {
             uid,
             title: 'Main chat',
@@ -292,26 +290,46 @@ export default function App() {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-        } else {
+        }
+
+        const threadsQuery = query(
+          collection(db, 'users', uid, 'threads'),
+          where('uid', '==', uid)
+        );
+        const threadsSnap = await getDocs(threadsQuery);
+        if (cancelled) return;
+
+        if (!threadsSnap.empty) {
+          const sortedDocs = threadsSnap.docs
+            .slice()
+            .sort((a, b) => {
+              const aMs = a.data().updatedAt?.toMillis?.() || 0;
+              const bMs = b.data().updatedAt?.toMillis?.() || 0;
+              return bMs - aMs;
+            })
+            .slice(0, 20);
+
           const loaded: ChatThread[] = [];
-          for (const tDoc of threadsSnap.docs.slice(0, 20)) {
+          for (const tDoc of sortedDocs) {
             const d = tDoc.data();
             const msgsSnap = await getDocs(
               query(
                 collection(db, 'users', uid, 'threads', tDoc.id, 'messages'),
-                where('uid', '==', uid),
-                orderBy('createdAt', 'asc')
+                where('uid', '==', uid)
               )
             );
-            const msgs: ChatMessage[] = msgsSnap.docs.map((mDoc) => {
-              const md = mDoc.data();
-              return {
-                id: mDoc.id,
-                role: md.role === 'user' ? 'user' : 'assistant',
-                content: String(md.content || ''),
-                createdAt: md.createdAt?.toMillis?.() || Date.now(),
-              };
-            });
+            const msgs: ChatMessage[] = msgsSnap.docs
+              .map((mDoc) => {
+                const md = mDoc.data();
+                return {
+                  id: mDoc.id,
+                  role: (md.role === 'user' ? 'user' : 'assistant') as ChatMessage['role'],
+                  content: String(md.content || ''),
+                  createdAt: md.createdAt?.toMillis?.() || Date.now(),
+                };
+              })
+              .sort((a, b) => a.createdAt - b.createdAt);
+
             loaded.push({
               id: tDoc.id,
               title: String(d.title || 'Chat'),
@@ -379,10 +397,21 @@ export default function App() {
             updatedAt: serverTimestamp(),
           });
         } else {
-          await updateDoc(ref, {
-            title: thread.title.slice(0, 120) || 'Chat',
-            updatedAt: serverTimestamp(),
-          });
+          const existing = await getDoc(ref);
+          if (!existing.exists()) {
+            await setDoc(ref, {
+              uid: user.uid,
+              title: thread.title.slice(0, 120) || 'Chat',
+              isMain: Boolean(thread.isMain),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await updateDoc(ref, {
+              title: thread.title.slice(0, 120) || 'Chat',
+              updatedAt: serverTimestamp(),
+            });
+          }
         }
       } catch {
         // Non-blocking sync

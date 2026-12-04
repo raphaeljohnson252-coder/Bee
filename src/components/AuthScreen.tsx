@@ -1,39 +1,113 @@
 import { useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
+import { setPersistence, signInWithPopup } from 'firebase/auth';
 import {
   ArrowRight,
   Brain,
+  ExternalLink,
   Film,
   Image as ImageIcon,
   Link2,
   Mic,
   ShieldCheck,
 } from 'lucide-react';
-import { auth, googleProvider } from '../firebase';
+import {
+  auth,
+  browserPopupRedirectResolver,
+  googleProvider,
+  inMemoryPersistence,
+} from '../firebase';
 import { BabyLionAvatar } from './AchieverCompanion';
+
+function formatAuthError(code: string, rawMessage?: string): { message: string; showNewTabHint: boolean } {
+  switch (code) {
+    case 'auth/popup-blocked':
+      return {
+        message: 'Your browser blocked the Google sign-in window. Allow pop-ups or open Achievers Ai in a full tab to sign up.',
+        showNewTabHint: true,
+      };
+    case 'auth/unauthorized-domain':
+      return {
+        message: 'This preview address is not authorized for Google sign-in. Open the main app URL in a new tab to continue.',
+        showNewTabHint: true,
+      };
+    case 'auth/web-storage-unsupported':
+    case 'auth/operation-not-supported-in-this-environment':
+      return {
+        message: 'Your browser is restricting sign-in storage inside an embedded preview. Open Achievers Ai in a new tab to sign up.',
+        showNewTabHint: true,
+      };
+    case 'auth/network-request-failed':
+      return {
+        message: 'Network error while connecting to Google sign-in. Check your connection and try again.',
+        showNewTabHint: false,
+      };
+    case 'auth/internal-error':
+      return {
+        message: 'Google sign-in could not complete inside this frame. Try again or open Achievers Ai in a new tab.',
+        showNewTabHint: true,
+      };
+    case 'auth/operation-not-allowed':
+      return {
+        message: 'Google sign-in is not currently enabled on this project.',
+        showNewTabHint: false,
+      };
+    default:
+      return {
+        message: rawMessage
+          ? `Could not complete sign-in (${code || 'error'}). Try again or open in a new tab.`
+          : 'Unable to complete sign-in. Please try again.',
+        showNewTabHint: true,
+      };
+  }
+}
 
 export function AuthScreen() {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; showNewTabHint: boolean } | null>(null);
 
   async function handleGoogleAuth() {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError(null);
-      } else if (code === 'auth/popup-blocked') {
-        setError('Please allow pop-ups in your browser to sign in with Google.');
-      } else {
-        setError(
-          err instanceof Error ? err.message : 'Unable to complete sign-in. Please try again.'
-        );
+        return;
       }
+
+      // If browser blocks third-party storage in an embedded iframe, fall back to in-memory persistence and retry once
+      if (
+        code === 'auth/web-storage-unsupported' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await setPersistence(auth, inMemoryPersistence);
+          await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+          return;
+        } catch (retryErr) {
+          const retryCode = (retryErr as { code?: string })?.code || code;
+          if (
+            retryCode === 'auth/popup-closed-by-user' ||
+            retryCode === 'auth/cancelled-popup-request'
+          ) {
+            setError(null);
+            return;
+          }
+          setError(
+            formatAuthError(
+              retryCode,
+              retryErr instanceof Error ? retryErr.message : undefined
+            )
+          );
+          return;
+        }
+      }
+
+      setError(formatAuthError(code, err instanceof Error ? err.message : undefined));
     } finally {
       setBusy(false);
     }
@@ -125,9 +199,20 @@ export function AuthScreen() {
             {error && (
               <div
                 role="alert"
-                className="px-4 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed"
+                className="px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed space-y-2"
               >
-                {error}
+                <p>{error.message}</p>
+                {error.showNewTabHint && (
+                  <a
+                    href={window.location.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 font-semibold text-red-800 hover:underline"
+                  >
+                    <span>Open Achievers Ai in a new tab</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
               </div>
             )}
           </div>
