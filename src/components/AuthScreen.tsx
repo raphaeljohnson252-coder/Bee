@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { setPersistence, signInWithPopup } from 'firebase/auth';
 import {
   ArrowRight,
   Brain,
+  Check,
+  Copy,
   ExternalLink,
   Film,
   Image as ImageIcon,
@@ -10,6 +12,7 @@ import {
   Mic,
   ShieldCheck,
 } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   auth,
   browserPopupRedirectResolver,
@@ -18,53 +21,125 @@ import {
 } from '../firebase';
 import { BabyLionAvatar } from './AchieverCompanion';
 
-function formatAuthError(code: string, rawMessage?: string): { message: string; showNewTabHint: boolean } {
+interface AuthScreenProps {
+  onContinueLocal?: () => void;
+}
+
+interface AuthErrorState {
+  code: string;
+  message: string;
+  showNewTabHint: boolean;
+  showDomainFix: boolean;
+}
+
+function formatAuthError(code: string, rawMessage?: string): AuthErrorState {
   switch (code) {
     case 'auth/popup-blocked':
       return {
-        message: 'Your browser blocked the Google sign-in window. Allow pop-ups or open Achievers Ai in a full tab to sign up.',
+        code,
+        message:
+          'Your browser blocked the Google sign-in window. Allow pop-ups or open Achievers Ai in a full tab to sign in.',
         showNewTabHint: true,
+        showDomainFix: false,
       };
     case 'auth/unauthorized-domain':
       return {
-        message: 'This preview address is not authorized for Google sign-in. Open the main app URL in a new tab to continue.',
+        code,
+        message:
+          'Firebase blocked Google sign-in because this browser address is not listed in your project Authorized Domains.',
         showNewTabHint: true,
+        showDomainFix: true,
       };
     case 'auth/web-storage-unsupported':
     case 'auth/operation-not-supported-in-this-environment':
       return {
-        message: 'Your browser is restricting sign-in storage inside an embedded preview. Open Achievers Ai in a new tab to sign up.',
+        code,
+        message:
+          'Your browser is restricting sign-in storage inside an embedded preview. Open Achievers Ai in a full tab to sign in.',
         showNewTabHint: true,
+        showDomainFix: false,
       };
     case 'auth/network-request-failed':
       return {
-        message: 'Network error while connecting to Google sign-in. Check your connection and try again.',
+        code,
+        message:
+          'Network error while connecting to Google sign-in. Check your connection and try again.',
         showNewTabHint: false,
+        showDomainFix: false,
       };
     case 'auth/internal-error':
       return {
-        message: 'Google sign-in could not complete inside this frame. Try again or open Achievers Ai in a new tab.',
+        code,
+        message:
+          'Google sign-in could not complete inside this frame. Try again or open Achievers Ai in a new tab.',
         showNewTabHint: true,
+        showDomainFix: false,
       };
     case 'auth/operation-not-allowed':
       return {
-        message: 'Google sign-in is not currently enabled on this project.',
+        code,
+        message: 'Google sign-in is not currently enabled on this Firebase project.',
         showNewTabHint: false,
+        showDomainFix: false,
       };
     default:
       return {
+        code,
         message: rawMessage
           ? `Could not complete sign-in (${code || 'error'}). Try again or open in a new tab.`
           : 'Unable to complete sign-in. Please try again.',
         showNewTabHint: true,
+        showDomainFix: false,
       };
   }
 }
 
-export function AuthScreen() {
+export function AuthScreen({ onContinueLocal }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ message: string; showNewTabHint: boolean } | null>(null);
+  const [error, setError] = useState<AuthErrorState | null>(null);
+  const [authorizedAppUrl, setAuthorizedAppUrl] = useState<string>('');
+  const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { appUrl?: string } | null) => {
+        if (active && data?.appUrl && data.appUrl.startsWith('https://')) {
+          setAuthorizedAppUrl(data.appUrl);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const targetLaunchUrl =
+    authorizedAppUrl &&
+    typeof window !== 'undefined' &&
+    !authorizedAppUrl.startsWith(window.location.origin)
+      ? authorizedAppUrl
+      : typeof window !== 'undefined'
+      ? window.location.href
+      : '';
+
+  const isDifferentAuthorizedUrl = Boolean(
+    authorizedAppUrl &&
+      typeof window !== 'undefined' &&
+      !authorizedAppUrl.startsWith(window.location.origin)
+  );
+
+  function copyHostname() {
+    if (!currentHostname) return;
+    navigator.clipboard.writeText(currentHostname).catch(() => undefined);
+    setCopiedDomain(true);
+    window.setTimeout(() => setCopiedDomain(false), 1800);
+  }
 
   async function handleGoogleAuth() {
     if (busy) return;
@@ -79,7 +154,6 @@ export function AuthScreen() {
         return;
       }
 
-      // If browser blocks third-party storage in an embedded iframe, fall back to in-memory persistence and retry once
       if (
         code === 'auth/web-storage-unsupported' ||
         code === 'auth/operation-not-supported-in-this-environment'
@@ -196,23 +270,77 @@ export function AuthScreen() {
               {!busy && <ArrowRight className="w-4 h-4 shrink-0" />}
             </button>
 
+            {onContinueLocal && (
+              <button
+                type="button"
+                onClick={onContinueLocal}
+                className="w-full px-5 py-2.5 rounded-full border border-[#E5E7EB] hover:bg-[#F9FAFB] text-xs font-medium text-[#374151] transition-colors cursor-pointer"
+              >
+                Continue in local workspace (no cloud sync)
+              </button>
+            )}
+
             {error && (
               <div
                 role="alert"
-                className="px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed space-y-2"
+                className="px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 leading-relaxed space-y-2.5"
               >
                 <p>{error.message}</p>
-                {error.showNewTabHint && (
-                  <a
-                    href={window.location.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 font-semibold text-red-800 hover:underline"
-                  >
-                    <span>Open Achievers Ai in a new tab</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+
+                {error.showDomainFix && currentHostname && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-red-200">
+                    <code className="font-mono text-[11px] text-[#111827] truncate">
+                      {currentHostname}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={copyHostname}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#374151] hover:text-[#111827] shrink-0 cursor-pointer"
+                    >
+                      {copiedDomain ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 )}
+
+                <div className="flex flex-col gap-1.5 pt-0.5">
+                  {error.showNewTabHint && targetLaunchUrl && (
+                    <a
+                      href={targetLaunchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 font-semibold text-red-800 hover:underline"
+                    >
+                      <span>
+                        {isDifferentAuthorizedUrl
+                          ? 'Open on authorized App URL'
+                          : 'Open Achievers Ai in a new tab'}
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+
+                  {error.showDomainFix && (
+                    <a
+                      href={firebaseAuthSettingsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 font-medium text-red-700 hover:underline"
+                    >
+                      <span>Add this domain in Firebase Auth settings</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
               </div>
             )}
           </div>

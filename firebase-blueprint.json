@@ -125,6 +125,67 @@
         }
       },
       "required": ["uid", "threadId", "role", "content", "createdAt"]
+    },
+    "UserWorkspaceState": {
+      "title": "UserWorkspaceState",
+      "description": "Serverless-persistent per-user workspace files, curated memory, goals, and schedules (no secrets).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "identityMd": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "soulMd": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "userMd": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "memoryMd": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "memoryJson": {
+          "type": "string",
+          "maxLength": 180000
+        },
+        "goalsJson": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "schedulesJson": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "identityMd",
+        "soulMd",
+        "userMd",
+        "memoryMd",
+        "memoryJson",
+        "goalsJson",
+        "schedulesJson",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -135,6 +196,10 @@
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated PII storage for the authenticated user."
+    },
+    "/users/{userId}/workspace/{docId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceState" },
+      "description": "Owner-only persistent workspace files, curated memory, goals, and schedules for Vercel/Cloud sync."
     },
     "/users/{userId}/threads/{threadId}": {
       "schema": { "$ref": "#/entities/ChatThread" },

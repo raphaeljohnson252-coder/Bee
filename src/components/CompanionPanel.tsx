@@ -28,6 +28,7 @@ import type {
   WorkspaceSnapshot,
 } from '../types';
 import { BabyLionAvatar } from './AchieverCompanion';
+import { apiFetch, downloadAuthenticatedFile } from '../utils/apiClient';
 import { formatRelativeTime, getHostnameLabel, sanitizeExternalUrl } from '../utils/safeUrl';
 
 export type RightPanelTab = 'tasks' | 'memory' | 'files';
@@ -178,7 +179,7 @@ export function CompanionPanel({
     if (!jobTitle.trim() || !jobInstruction.trim()) return;
     setPanelError(null);
     try {
-      const res = await fetch('/api/schedules', {
+      const res = await apiFetch('/api/schedules', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -204,7 +205,7 @@ export function CompanionPanel({
   async function handleToggleJob(id: string, enabled: boolean) {
     setPanelError(null);
     try {
-      const res = await fetch(`/api/schedules/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled }),
@@ -220,7 +221,7 @@ export function CompanionPanel({
   async function handleDeleteJob(id: string) {
     setPanelError(null);
     try {
-      const res = await fetch(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not remove schedule.');
       onPatchSnapshot((prev) => (prev ? { ...prev, schedules: data.schedules } : prev));
@@ -235,7 +236,7 @@ export function CompanionPanel({
     if (!goalTitle.trim() || !goalOutcome.trim()) return;
     setPanelError(null);
     try {
-      const res = await fetch('/api/goals', {
+      const res = await apiFetch('/api/goals', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -260,7 +261,7 @@ export function CompanionPanel({
   async function handleSaveGoalStory(goal: GoalItem) {
     setPanelError(null);
     try {
-      const res = await fetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
+      const res = await apiFetch(`/api/goals/${encodeURIComponent(goal.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ storyState: editingStoryDraft }),
@@ -276,7 +277,7 @@ export function CompanionPanel({
 
   async function handleUpdateGoalStatus(id: string, status: GoalItem['status']) {
     try {
-      const res = await fetch(`/api/goals/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`/api/goals/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
@@ -290,7 +291,7 @@ export function CompanionPanel({
 
   async function handleDeleteGoal(id: string) {
     try {
-      const res = await fetch(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/goals/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) onPatchSnapshot((prev) => (prev ? { ...prev, goals: data.goals } : prev));
     } catch {
@@ -304,7 +305,7 @@ export function CompanionPanel({
     if (!memTitle.trim() || !memStatement.trim()) return;
     setPanelError(null);
     try {
-      const res = await fetch('/api/memory', {
+      const res = await apiFetch('/api/memory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -329,7 +330,7 @@ export function CompanionPanel({
     if (!editingMemStatement.trim()) return;
     setPanelError(null);
     try {
-      const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`/api/memory/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ statement: editingMemStatement.trim() }),
@@ -345,7 +346,7 @@ export function CompanionPanel({
 
   async function handleUpdateLeadStage(id: string, stage: NonNullable<MemoryRecord['stage']>) {
     try {
-      const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`/api/memory/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stage }),
@@ -361,7 +362,7 @@ export function CompanionPanel({
 
   async function handleResolveDecision(id: string) {
     try {
-      const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`/api/memory/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'resolved' }),
@@ -377,7 +378,7 @@ export function CompanionPanel({
 
   async function handleDeleteMemory(id: string) {
     try {
-      const res = await fetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) {
         onPatchSnapshot((prev) => (prev ? { ...prev, memory: data.memory, files: data.files } : prev));
@@ -423,7 +424,7 @@ export function CompanionPanel({
     setSavingFile(true);
     setPanelError(null);
     try {
-      const res = await fetch(`/api/workspace/files/${selectedFile}`, {
+      const res = await apiFetch(`/api/workspace/files/${selectedFile}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: currentFileContent }),
@@ -452,7 +453,7 @@ export function CompanionPanel({
     setPanelError(null);
     setConnFeedback(null);
     try {
-      const res = await fetch('/api/connectors/openapi', {
+      const res = await apiFetch('/api/connectors/openapi', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -488,7 +489,7 @@ export function CompanionPanel({
     if (!newSecretValue.trim()) return;
     setPanelError(null);
     try {
-      const res = await fetch(`/api/connectors/${encodeURIComponent(id)}/secret`, {
+      const res = await apiFetch(`/api/connectors/${encodeURIComponent(id)}/secret`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey: newSecretValue.trim() }),
@@ -505,7 +506,7 @@ export function CompanionPanel({
 
   async function handleDeleteConnector(id: string) {
     try {
-      const res = await fetch(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/connectors/${encodeURIComponent(id)}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) onPatchSnapshot((prev) => (prev ? { ...prev, connectors: data.connectors } : prev));
     } catch {
@@ -1014,14 +1015,21 @@ export function CompanionPanel({
                     <span>CSV</span>
                   </button>
                 )}
-                <a
-                  href="/api/workspace/export"
-                  download
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadAuthenticatedFile(
+                      '/api/workspace/export',
+                      `achievers-ai-workspace-${new Date().toISOString().slice(0, 10)}.json`
+                    ).catch((e) =>
+                      setPanelError(e instanceof Error ? e.message : 'Export failed.')
+                    )
+                  }
                   title="Export full workspace JSON"
-                  className="text-xs text-[#4B5563] hover:text-[#111827]"
+                  className="text-xs text-[#4B5563] hover:text-[#111827] cursor-pointer"
                 >
                   JSON
-                </a>
+                </button>
                 <button
                   type="button"
                   onClick={() => setAddingMem((v) => !v)}
@@ -1552,15 +1560,19 @@ export function CompanionPanel({
                           {(art.sizeBytes / 1024).toFixed(1)} KB · {formatRelativeTime(art.createdAt)}
                         </div>
                       </div>
-                      <a
-                        href={art.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#111827] hover:underline shrink-0"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadAuthenticatedFile(art.url, art.filename || 'artifact.md').catch(
+                            (e) =>
+                              setPanelError(e instanceof Error ? e.message : 'Download failed.')
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#111827] hover:underline shrink-0 cursor-pointer"
                       >
-                        <span>Open</span>
+                        <span>Download</span>
                         <ExternalLink className="w-3 h-3" />
-                      </a>
+                      </button>
                     </div>
                   ))}
                 </div>

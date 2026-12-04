@@ -11,11 +11,17 @@ import type {
   WorkspaceArtifact,
   WorkspaceSnapshot,
 } from '../src/types.ts';
+import { getScopedWorkspaceRoot } from './workspaceScope.ts';
 
-export const WORKSPACE_ROOT = path.resolve(process.cwd(), 'agent_workspace');
-const MEMORY_DIR = path.join(WORKSPACE_ROOT, 'memory');
-const GOALS_DIR = path.join(WORKSPACE_ROOT, 'goals');
-const ARTIFACTS_DIR = path.join(WORKSPACE_ROOT, 'artifacts');
+function workspacePaths() {
+  const root = getScopedWorkspaceRoot();
+  return {
+    root,
+    memoryDir: path.join(root, 'memory'),
+    goalsDir: path.join(root, 'goals'),
+    artifactsDir: path.join(root, 'artifacts'),
+  };
+}
 
 const DEFAULT_IDENTITY_MD = `# IDENTITY.md
 Name: Leo
@@ -42,8 +48,9 @@ function todayDateKey(): string {
 }
 
 export function resolveSafeWorkspacePath(relativePath: string): string {
-  const resolved = path.resolve(WORKSPACE_ROOT, relativePath);
-  if (resolved !== WORKSPACE_ROOT && !resolved.startsWith(WORKSPACE_ROOT + path.sep)) {
+  const root = getScopedWorkspaceRoot();
+  const resolved = path.resolve(root, relativePath);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
     throw new Error('Access outside workspace directory is forbidden.');
   }
   return resolved;
@@ -82,16 +89,17 @@ async function writeJsonFile<T>(filePath: string, data: T): Promise<void> {
 }
 
 export async function ensureWorkspaceInitialized(): Promise<void> {
-  await fs.mkdir(MEMORY_DIR, { recursive: true });
-  await fs.mkdir(GOALS_DIR, { recursive: true });
-  await fs.mkdir(ARTIFACTS_DIR, { recursive: true });
+  const { root, memoryDir, goalsDir, artifactsDir } = workspacePaths();
+  await fs.mkdir(memoryDir, { recursive: true });
+  await fs.mkdir(goalsDir, { recursive: true });
+  await fs.mkdir(artifactsDir, { recursive: true });
 
-  await ensureFile(path.join(WORKSPACE_ROOT, 'IDENTITY.md'), DEFAULT_IDENTITY_MD);
-  await ensureFile(path.join(WORKSPACE_ROOT, 'SOUL.md'), DEFAULT_SOUL_MD);
-  await ensureFile(path.join(WORKSPACE_ROOT, 'USER.md'), DEFAULT_USER_MD);
-  await ensureFile(path.join(WORKSPACE_ROOT, 'MEMORY.md'), '# MEMORY.md — Curated Long-Term Memory\n\n_No long-term entries yet._\n');
+  await ensureFile(path.join(root, 'IDENTITY.md'), DEFAULT_IDENTITY_MD);
+  await ensureFile(path.join(root, 'SOUL.md'), DEFAULT_SOUL_MD);
+  await ensureFile(path.join(root, 'USER.md'), DEFAULT_USER_MD);
+  await ensureFile(path.join(root, 'MEMORY.md'), '# MEMORY.md — Curated Long-Term Memory\n\n_No long-term entries yet._\n');
   await ensureFile(
-    path.join(MEMORY_DIR, `${todayDateKey()}.md`),
+    path.join(memoryDir, `${todayDateKey()}.md`),
     `# Daily Notes — ${todayDateKey()}\n`
   );
 }
@@ -137,15 +145,17 @@ export async function syncMemoryMarkdown(records: MemoryRecord[]): Promise<strin
     }
   }
 
+  const { root } = workspacePaths();
   const content = lines.join('\n').trim() + '\n';
-  await fs.writeFile(path.join(WORKSPACE_ROOT, 'MEMORY.md'), content, 'utf8');
+  await fs.writeFile(path.join(root, 'MEMORY.md'), content, 'utf8');
   return content;
 }
 
 export async function appendDailyNote(line: string): Promise<void> {
   await ensureWorkspaceInitialized();
+  const { memoryDir } = workspacePaths();
   const dateKey = todayDateKey();
-  const notePath = path.join(MEMORY_DIR, `${dateKey}.md`);
+  const notePath = path.join(memoryDir, `${dateKey}.md`);
   await ensureFile(notePath, `# Daily Notes — ${dateKey}\n`);
   const timeStr = new Date().toTimeString().slice(0, 5);
   await fs.appendFile(notePath, `- [${timeStr}] ${line.trim()}\n`, 'utf8');
@@ -153,15 +163,16 @@ export async function appendDailyNote(line: string): Promise<void> {
 
 export async function readPersonaFiles(): Promise<PersonaFiles> {
   await ensureWorkspaceInitialized();
+  const { root, memoryDir } = workspacePaths();
   const dateKey = todayDateKey();
-  const dailyPath = path.join(MEMORY_DIR, `${dateKey}.md`);
+  const dailyPath = path.join(memoryDir, `${dateKey}.md`);
   await ensureFile(dailyPath, `# Daily Notes — ${dateKey}\n`);
 
   const [identityMd, soulMd, userMd, memoryMd, dailyNoteMd] = await Promise.all([
-    fs.readFile(path.join(WORKSPACE_ROOT, 'IDENTITY.md'), 'utf8'),
-    fs.readFile(path.join(WORKSPACE_ROOT, 'SOUL.md'), 'utf8'),
-    fs.readFile(path.join(WORKSPACE_ROOT, 'USER.md'), 'utf8'),
-    fs.readFile(path.join(WORKSPACE_ROOT, 'MEMORY.md'), 'utf8'),
+    fs.readFile(path.join(root, 'IDENTITY.md'), 'utf8'),
+    fs.readFile(path.join(root, 'SOUL.md'), 'utf8'),
+    fs.readFile(path.join(root, 'USER.md'), 'utf8'),
+    fs.readFile(path.join(root, 'MEMORY.md'), 'utf8'),
     fs.readFile(dailyPath, 'utf8'),
   ]);
 
@@ -193,13 +204,15 @@ export async function updatePersonaFile(
 
 export async function readMemoryRecords(): Promise<MemoryRecord[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<MemoryRecord[]>(path.join(MEMORY_DIR, 'records.json'), []);
+  const { memoryDir } = workspacePaths();
+  return readJsonFile<MemoryRecord[]>(path.join(memoryDir, 'records.json'), []);
 }
 
 export async function saveMemoryRecords(records: MemoryRecord[]): Promise<MemoryRecord[]> {
   await ensureWorkspaceInitialized();
+  const { memoryDir } = workspacePaths();
   const trimmed = records.slice(0, 200);
-  await writeJsonFile(path.join(MEMORY_DIR, 'records.json'), trimmed);
+  await writeJsonFile(path.join(memoryDir, 'records.json'), trimmed);
   await syncMemoryMarkdown(trimmed);
   return trimmed;
 }
@@ -252,12 +265,14 @@ export async function upsertMemoryRecords(
 
 export async function readGoals(): Promise<GoalItem[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<GoalItem[]>(path.join(GOALS_DIR, 'goals.json'), []);
+  const { goalsDir } = workspacePaths();
+  return readJsonFile<GoalItem[]>(path.join(goalsDir, 'goals.json'), []);
 }
 
 export async function saveGoals(goals: GoalItem[]): Promise<GoalItem[]> {
   await ensureWorkspaceInitialized();
-  await writeJsonFile(path.join(GOALS_DIR, 'goals.json'), goals);
+  const { goalsDir } = workspacePaths();
+  await writeJsonFile(path.join(goalsDir, 'goals.json'), goals);
 
   // Maintain human-readable GOAL.md per goal slug (Blueprint Page 6-7)
   for (const goal of goals) {
@@ -291,18 +306,21 @@ export async function saveGoals(goals: GoalItem[]): Promise<GoalItem[]> {
 
 export async function readSchedules(): Promise<ScheduledJob[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<ScheduledJob[]>(path.join(WORKSPACE_ROOT, 'schedules.json'), []);
+  const { root } = workspacePaths();
+  return readJsonFile<ScheduledJob[]>(path.join(root, 'schedules.json'), []);
 }
 
 export async function saveSchedules(schedules: ScheduledJob[]): Promise<ScheduledJob[]> {
   await ensureWorkspaceInitialized();
-  await writeJsonFile(path.join(WORKSPACE_ROOT, 'schedules.json'), schedules);
+  const { root } = workspacePaths();
+  await writeJsonFile(path.join(root, 'schedules.json'), schedules);
   return schedules;
 }
 
 export async function readArtifacts(): Promise<WorkspaceArtifact[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<WorkspaceArtifact[]>(path.join(ARTIFACTS_DIR, 'index.json'), []);
+  const { artifactsDir } = workspacePaths();
+  return readJsonFile<WorkspaceArtifact[]>(path.join(artifactsDir, 'index.json'), []);
 }
 
 export async function createArtifact(
@@ -333,8 +351,9 @@ export async function createArtifact(
     createdAt: Date.now(),
   };
 
+  const { artifactsDir } = workspacePaths();
   const existing = await readArtifacts();
-  await writeJsonFile(path.join(ARTIFACTS_DIR, 'index.json'), [artifact, ...existing].slice(0, 60));
+  await writeJsonFile(path.join(artifactsDir, 'index.json'), [artifact, ...existing].slice(0, 60));
   return artifact;
 }
 
@@ -353,47 +372,54 @@ export async function readArtifactFile(id: string): Promise<{ artifact: Workspac
 
 export async function readApprovals(): Promise<ApprovalRequest[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<ApprovalRequest[]>(path.join(WORKSPACE_ROOT, 'approvals.json'), []);
+  const { root } = workspacePaths();
+  return readJsonFile<ApprovalRequest[]>(path.join(root, 'approvals.json'), []);
 }
 
 export async function saveApprovals(approvals: ApprovalRequest[]): Promise<ApprovalRequest[]> {
   await ensureWorkspaceInitialized();
+  const { root } = workspacePaths();
   const trimmed = approvals.slice(0, 50);
-  await writeJsonFile(path.join(WORKSPACE_ROOT, 'approvals.json'), trimmed);
+  await writeJsonFile(path.join(root, 'approvals.json'), trimmed);
   return trimmed;
 }
 
 export async function readConnectors(): Promise<CustomConnector[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<CustomConnector[]>(path.join(WORKSPACE_ROOT, 'connectors.json'), []);
+  const { root } = workspacePaths();
+  return readJsonFile<CustomConnector[]>(path.join(root, 'connectors.json'), []);
 }
 
 export async function saveConnectors(connectors: CustomConnector[]): Promise<CustomConnector[]> {
   await ensureWorkspaceInitialized();
-  await writeJsonFile(path.join(WORKSPACE_ROOT, 'connectors.json'), connectors);
+  const { root } = workspacePaths();
+  await writeJsonFile(path.join(root, 'connectors.json'), connectors);
   return connectors;
 }
 
 export async function readAuditLog(): Promise<AuditEntry[]> {
   await ensureWorkspaceInitialized();
-  return readJsonFile<AuditEntry[]>(path.join(WORKSPACE_ROOT, 'audit.json'), []);
+  const { root } = workspacePaths();
+  return readJsonFile<AuditEntry[]>(path.join(root, 'audit.json'), []);
 }
 
 export async function appendAuditEntry(entry: Omit<AuditEntry, 'id' | 'timestamp'>): Promise<AuditEntry> {
+  const { root } = workspacePaths();
   const list = await readAuditLog();
   const full: AuditEntry = {
     ...entry,
     id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     timestamp: Date.now(),
   };
-  await writeJsonFile(path.join(WORKSPACE_ROOT, 'audit.json'), [full, ...list].slice(0, 100));
+  await writeJsonFile(path.join(root, 'audit.json'), [full, ...list].slice(0, 100));
   return full;
 }
 
 export async function readProactiveReports(): Promise<WorkspaceSnapshot['proactiveReports']> {
   await ensureWorkspaceInitialized();
+  const { root } = workspacePaths();
   return readJsonFile<WorkspaceSnapshot['proactiveReports']>(
-    path.join(WORKSPACE_ROOT, 'proactive_reports.json'),
+    path.join(root, 'proactive_reports.json'),
     []
   );
 }
@@ -401,9 +427,10 @@ export async function readProactiveReports(): Promise<WorkspaceSnapshot['proacti
 export async function appendProactiveReport(
   report: WorkspaceSnapshot['proactiveReports'][number]
 ): Promise<void> {
+  const { root } = workspacePaths();
   const existing = await readProactiveReports();
   await writeJsonFile(
-    path.join(WORKSPACE_ROOT, 'proactive_reports.json'),
+    path.join(root, 'proactive_reports.json'),
     [report, ...existing].slice(0, 30)
   );
 }

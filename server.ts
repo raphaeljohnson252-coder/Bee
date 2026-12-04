@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import {
   FAST_MODEL,
   TRANSCRIBE_MODEL,
@@ -24,7 +23,6 @@ import {
   appendDailyNote,
   appendProactiveReport,
   createArtifact,
-  ensureWorkspaceInitialized,
   getWorkspaceSnapshot,
   readApprovals,
   readArtifactFile,
@@ -44,6 +42,22 @@ import {
 } from './server/agentStore.ts';
 import { buildFlintSystemPrompt } from './server/promptBuilder.ts';
 import { deleteVaultSecret, readVaultSecret, storeVaultSecret } from './server/vault.ts';
+import {
+  issueLocalSessionToken,
+  requireSignedInAccount,
+  requireWorkspaceAuth,
+} from './server/authMiddleware.ts';
+import {
+  chatRateLimiter,
+  localSessionRateLimiter,
+  mediaRateLimiter,
+  voiceRateLimiter,
+  workspaceRateLimiter,
+} from './server/rateLimit.ts';
+import {
+  listExistingWorkspaceKeys,
+  runWithWorkspaceScope,
+} from './server/workspaceScope.ts';
 import type {
   ApprovalRequest,
   CustomConnector,
@@ -73,8 +87,19 @@ function stripExtractedText(probe: LinkTechnicalProbe): LinkTechnicalProbe {
 // ============================================================================
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'Achievers Ai' });
+  const rawAppUrl = (process.env.APP_URL || '').trim();
+  const safeAppUrl =
+    rawAppUrl.startsWith('https://') && rawAppUrl !== 'MY_APP_URL' ? rawAppUrl : '';
+  res.json({ status: 'ok', service: 'Achievers Ai', appUrl: safeAppUrl });
 });
+
+app.post('/api/session/local', localSessionRateLimiter, (_req, res) => {
+  const session = issueLocalSessionToken();
+  res.json(session);
+});
+
+// Enforce verified caller identity, per-user isolated workspace scope, and fair rate limits on all protected API routes
+app.use('/api', requireWorkspaceAuth, workspaceRateLimiter);
 
 // ============================================================================
 // VOICE MICROPHONE TRANSCRIPTION & LEO TEXT-TO-SPEECH
@@ -91,7 +116,7 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/ogg;codecs=opus',
 ]);
 
-app.post('/api/voice/transcribe', async (req, res) => {
+app.post('/api/voice/transcribe', voiceRateLimiter, async (req, res) => {
   try {
     const { audioBase64, mimeType = 'audio/webm' } = req.body as {
       audioBase64?: string;
@@ -136,7 +161,7 @@ app.post('/api/voice/transcribe', async (req, res) => {
   }
 });
 
-app.post('/api/voice/speak', async (req, res) => {
+app.post('/api/voice/speak', voiceRateLimiter, async (req, res) => {
   try {
     const { text } = req.body as { text?: string };
     const cleaned = String(text || '')
@@ -195,7 +220,7 @@ app.post('/api/voice/speak', async (req, res) => {
 // PROMPT-TO-IMAGE & PROMPT-TO-VIDEO CREATIVE STUDIO
 // ============================================================================
 
-app.post('/api/media/image', async (req, res) => {
+app.post('/api/media/image', mediaRateLimiter, async (req, res) => {
   try {
     const { prompt, aspectRatio = '1:1' } = req.body as {
       prompt?: string;
@@ -219,7 +244,7 @@ app.post('/api/media/image', async (req, res) => {
   }
 });
 
-app.post('/api/media/video', async (req, res) => {
+app.post('/api/media/video', mediaRateLimiter, async (req, res) => {
   try {
     const { prompt, aspectRatio = '16:9' } = req.body as {
       prompt?: string;
@@ -249,6 +274,53 @@ app.get('/api/workspace', async (_req, res) => {
     res.json(snapshot);
   } catch (error) {
     res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to load workspace.' });
+  }
+});
+
+// Hydrate serverless /tmp workspace from authenticated user's Firestore cloud state on cold start
+app.post('/api/workspace/hydrate', async (req, res) => {
+  try {
+    const { identityMd, soulMd, userMd, memory, goals, schedules } = req.body as {
+      identityMd?: string;
+      soulMd?: string;
+      userMd?: string;
+      memory?: MemoryRecord[];
+      goals?: GoalItem[];
+      schedules?: ScheduledJob[];
+    };
+
+    if (typeof identityMd === 'string' && identityMd.trim() && identityMd.length <= 12_000) {
+      await updatePersonaFile('identityMd', identityMd);
+    }
+    if (typeof soulMd === 'string' && soulMd.trim() && soulMd.length <= 12_000) {
+      await updatePersonaFile('soulMd', soulMd);
+    }
+    if (typeof userMd === 'string' && userMd.trim() && userMd.length <= 12_000) {
+      await updatePersonaFile('userMd', userMd);
+    }
+    if (Array.isArray(memory) && memory.length > 0) {
+      const existingMem = await readMemoryRecords();
+      if (existingMem.length === 0) {
+        await saveMemoryRecords(memory.slice(0, 200));
+      }
+    }
+    if (Array.isArray(goals) && goals.length > 0) {
+      const existingGoals = await readGoals();
+      if (existingGoals.length === 0) {
+        await saveGoals(goals.slice(0, 60));
+      }
+    }
+    if (Array.isArray(schedules) && schedules.length > 0) {
+      const existingSchedules = await readSchedules();
+      if (existingSchedules.length === 0) {
+        await saveSchedules(schedules.slice(0, 40));
+      }
+    }
+
+    const snapshot = await getWorkspaceSnapshot();
+    res.json({ snapshot });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Failed to hydrate workspace.' });
   }
 });
 
@@ -625,7 +697,7 @@ app.delete('/api/schedules/:id', async (req, res) => {
   }
 });
 
-app.post('/api/schedules/:id/run', async (req, res) => {
+app.post('/api/schedules/:id/run', chatRateLimiter, async (req, res) => {
   try {
     const schedules = await readSchedules();
     const job = schedules.find((s) => s.id === req.params.id);
@@ -831,7 +903,7 @@ app.post('/api/connectors/openapi', async (req, res) => {
   }
 });
 
-app.post('/api/connectors/:id/secret', async (req, res) => {
+app.post('/api/connectors/:id/secret', requireSignedInAccount, async (req, res) => {
   try {
     const { apiKey } = req.body as { apiKey?: string };
     if (!apiKey?.trim()) {
@@ -1123,7 +1195,7 @@ Return ONLY valid JSON:
   }
 }
 
-app.post('/api/chat/stream', async (req, res) => {
+app.post('/api/chat/stream', chatRateLimiter, async (req, res) => {
   try {
     const { messages, reasoningMode = 'balanced', enableWebSearch = true } = req.body as {
       messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -1279,18 +1351,26 @@ app.post('/api/chat/stream', async (req, res) => {
   }
 });
 
-// Background proactive scheduler ticker (runs due enabled jobs with idempotency keys)
+// Background proactive scheduler ticker (runs due enabled jobs per signed-in user workspace)
 function startBackgroundScheduler() {
   setInterval(async () => {
     try {
-      const schedules = await readSchedules();
+      const workspaceKeys = await listExistingWorkspaceKeys();
       const now = Date.now();
-      for (const job of schedules) {
-        if (!job.enabled || now < job.nextRunAt) continue;
-        const bucket = Math.floor(now / Math.max(60_000, job.intervalMinutes * 60_000));
-        const idempotencyKey = `cron_${job.id}_${bucket}`;
-        if (job.lastRunIdempotencyKey === idempotencyKey) continue;
-        await executeScheduledJob(job, idempotencyKey);
+      for (const workspaceKey of workspaceKeys) {
+        // Only execute background cron runs for signed-in Google accounts (skip ephemeral guest sessions)
+        if (!workspaceKey.startsWith('u_')) continue;
+        const uid = workspaceKey.slice(2);
+        await runWithWorkspaceScope({ workspaceKey, uid, isGuest: false }, async () => {
+          const schedules = await readSchedules();
+          for (const job of schedules) {
+            if (!job.enabled || now < job.nextRunAt) continue;
+            const bucket = Math.floor(now / Math.max(60_000, job.intervalMinutes * 60_000));
+            const idempotencyKey = `cron_${job.id}_${bucket}`;
+            if (job.lastRunIdempotencyKey === idempotencyKey) continue;
+            await executeScheduledJob(job, idempotencyKey);
+          }
+        });
       }
     } catch (err) {
       console.warn('[Achievers Ai Scheduler]', err instanceof Error ? err.message : err);
@@ -1299,7 +1379,6 @@ function startBackgroundScheduler() {
 }
 
 async function startServer() {
-  await ensureWorkspaceInitialized();
   startBackgroundScheduler();
 
   const port = Number(process.env.PORT) || 3000;
@@ -1311,6 +1390,7 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1323,4 +1403,9 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export { app };
+export default app;

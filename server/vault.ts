@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { getScopedWorkspaceRoot, getWorkspaceContext } from './workspaceScope.ts';
 
-const VAULT_DIR = path.resolve(process.cwd(), 'agent_workspace', '.vault');
-const VAULT_FILE = path.join(VAULT_DIR, 'secrets.enc.json');
-const KEY_FILE = path.join(VAULT_DIR, '.master.key');
+const MASTER_VAULT_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'achievers_workspace', '.vault_master')
+  : path.resolve(process.cwd(), 'agent_workspace', '.vault_master');
+const MASTER_KEY_FILE = path.join(MASTER_VAULT_DIR, '.master.key');
 
 let cachedMasterKey: Buffer | null = null;
 
@@ -17,21 +19,36 @@ async function getMasterKey(): Promise<Buffer> {
     return cachedMasterKey;
   }
 
-  await fs.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
+  await fs.mkdir(MASTER_VAULT_DIR, { recursive: true, mode: 0o700 });
   try {
-    const rawHex = (await fs.readFile(KEY_FILE, 'utf8')).trim();
+    const rawHex = (await fs.readFile(MASTER_KEY_FILE, 'utf8')).trim();
     if (rawHex.length === 64) {
       cachedMasterKey = Buffer.from(rawHex, 'hex');
       return cachedMasterKey;
     }
   } catch {
-    // Generate first-run local vault key
+    // Generate first-run master key
   }
 
   const generated = crypto.randomBytes(32);
-  await fs.writeFile(KEY_FILE, generated.toString('hex'), { mode: 0o600 });
+  await fs.writeFile(MASTER_KEY_FILE, generated.toString('hex'), { mode: 0o600 });
   cachedMasterKey = generated;
   return cachedMasterKey;
+}
+
+async function getTenantEncryptionKey(): Promise<Buffer> {
+  const master = await getMasterKey();
+  const { workspaceKey } = getWorkspaceContext();
+  return crypto.createHmac('sha256', master).update(`vault:${workspaceKey}`).digest();
+}
+
+function getTenantVaultPaths(): { vaultDir: string; vaultFile: string } {
+  const root = getScopedWorkspaceRoot();
+  const vaultDir = path.join(root, '.vault');
+  return {
+    vaultDir,
+    vaultFile: path.join(vaultDir, 'secrets.enc.json'),
+  };
 }
 
 interface EncryptedRecord {
@@ -43,8 +60,9 @@ interface EncryptedRecord {
 }
 
 async function readVaultMap(): Promise<Record<string, EncryptedRecord>> {
+  const { vaultFile } = getTenantVaultPaths();
   try {
-    const raw = await fs.readFile(VAULT_FILE, 'utf8');
+    const raw = await fs.readFile(vaultFile, 'utf8');
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
   } catch {
@@ -53,8 +71,9 @@ async function readVaultMap(): Promise<Record<string, EncryptedRecord>> {
 }
 
 async function writeVaultMap(map: Record<string, EncryptedRecord>): Promise<void> {
-  await fs.mkdir(VAULT_DIR, { recursive: true, mode: 0o700 });
-  await fs.writeFile(VAULT_FILE, JSON.stringify(map, null, 2), { mode: 0o600 });
+  const { vaultDir, vaultFile } = getTenantVaultPaths();
+  await fs.mkdir(vaultDir, { recursive: true, mode: 0o700 });
+  await fs.writeFile(vaultFile, JSON.stringify(map, null, 2), { mode: 0o600 });
 }
 
 export function maskSecret(value: string): string {
@@ -67,7 +86,7 @@ export async function storeVaultSecret(secretId: string, plaintext: string): Pro
   const safeId = secretId.replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeId) throw new Error('Invalid secret identifier.');
 
-  const key = await getMasterKey();
+  const key = await getTenantEncryptionKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext.trim(), 'utf8'), cipher.final()]);
@@ -94,7 +113,7 @@ export async function readVaultSecret(secretId: string): Promise<string | null> 
   const record = map[safeId];
   if (!record) return null;
 
-  const key = await getMasterKey();
+  const key = await getTenantEncryptionKey();
   const decipher = crypto.createDecipheriv(
     'aes-256-gcm',
     key,

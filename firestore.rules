@@ -102,6 +102,46 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidUserWorkspaceState(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'identityMd',
+          'soulMd',
+          'userMd',
+          'memoryMd',
+          'memoryJson',
+          'goalsJson',
+          'schedulesJson',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'identityMd',
+          'soulMd',
+          'userMd',
+          'memoryMd',
+          'memoryJson',
+          'goalsJson',
+          'schedulesJson',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.identityMd is string && data.identityMd.size() <= 12000
+        && data.soulMd is string && data.soulMd.size() <= 12000
+        && data.userMd is string && data.userMd.size() <= 12000
+        && data.memoryMd is string && data.memoryMd.size() <= 40000
+        && data.memoryJson is string && data.memoryJson.size() <= 180000
+        && data.goalsJson is string && data.goalsJson.size() <= 60000
+        && data.schedulesJson is string && data.schedulesJson.size() <= 60000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // 1. User Profile (non-PII, strictly owner-only)
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -151,6 +191,42 @@ service cloud.firestore {
           );
 
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'info';
+      }
+
+      // 2b. Serverless-Persistent Workspace State (owner-only, non-secret)
+      match /workspace/{docId} {
+        allow get: if isValidId(userId) && docId == 'state' && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId == 'state'
+          && isValidUserWorkspaceState(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId == 'state'
+          && isValidUserWorkspaceState(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Persist updated persona files, curated memory, goals, or schedules
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'identityMd',
+              'soulMd',
+              'userMd',
+              'memoryMd',
+              'memoryJson',
+              'goalsJson',
+              'schedulesJson',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'state';
       }
 
       // 3. Chat Threads

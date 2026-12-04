@@ -60,6 +60,7 @@ import { BabyLionAvatar } from './components/AchieverCompanion';
 import { CompanionPanel, type RightPanelTab } from './components/CompanionPanel';
 import { GeneratedImageCard, MotionVideoPlayer } from './components/MediaStudioCard';
 import { MarkdownView } from './components/MarkdownView';
+import { apiFetch, clearLocalSession, downloadAuthenticatedFile } from './utils/apiClient';
 import { getHostnameLabel, sanitizeExternalUrl } from './utils/safeUrl';
 
 type ComposerMode = 'chat' | 'image' | 'video';
@@ -142,6 +143,7 @@ export default function App() {
   // Authentication state
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [localGuestMode, setLocalGuestMode] = useState(false);
 
   // Workspace & threads
   const [threads, setThreads] = useState<ChatThread[]>(() => {
@@ -197,6 +199,8 @@ export default function App() {
   const seenReportIdsRef = useRef<Set<string>>(
     new Set(readStorage<string[]>(STORAGE_KEYS.seenReports, []))
   );
+  const workspaceHydratedRef = useRef(false);
+  const lastSavedWorkspaceHashRef = useRef('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -217,6 +221,9 @@ export default function App() {
   // Listen to Firebase Auth session
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      if (nextUser) {
+        clearLocalSession();
+      }
       setUser(nextUser);
       setAuthReady(true);
     });
@@ -356,13 +363,116 @@ export default function App() {
           // Keep local thread state working seamlessly
         }
       }
+
+      // Hydrate serverless workspace (Persona files, Memory, Goals, Schedules) from Firestore
+      try {
+        const wsRef = doc(db, 'users', uid, 'workspace', 'state');
+        const wsSnap = await getDoc(wsRef);
+        if (!cancelled && wsSnap.exists()) {
+          const data = wsSnap.data();
+          const parseSafeArray = <T,>(raw: unknown): T[] => {
+            if (typeof raw !== 'string') return [];
+            try {
+              const parsed = JSON.parse(raw);
+              return Array.isArray(parsed) ? (parsed as T[]) : [];
+            } catch {
+              return [];
+            }
+          };
+          const hydrateRes = await apiFetch('/api/workspace/hydrate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identityMd: typeof data.identityMd === 'string' ? data.identityMd : undefined,
+              soulMd: typeof data.soulMd === 'string' ? data.soulMd : undefined,
+              userMd: typeof data.userMd === 'string' ? data.userMd : undefined,
+              memory: parseSafeArray(data.memoryJson),
+              goals: parseSafeArray(data.goalsJson),
+              schedules: parseSafeArray(data.schedulesJson),
+            }),
+          });
+          if (!cancelled && hydrateRes.ok) {
+            const hydrated = (await hydrateRes.json()) as { snapshot?: WorkspaceSnapshot };
+            if (hydrated.snapshot) {
+              setSnapshot(hydrated.snapshot);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[Achievers Ai] Workspace cloud hydrate skipped:', err);
+      } finally {
+        if (!cancelled) {
+          workspaceHydratedRef.current = true;
+        }
+      }
     }
 
+    workspaceHydratedRef.current = false;
+    lastSavedWorkspaceHashRef.current = '';
     bootstrapUserCloud(user);
     return () => {
       cancelled = true;
     };
   }, [authReady, user]);
+
+  // Persist user's workspace state (Persona, Memory, Goals, Schedules) to Firestore for serverless/cross-device continuity
+  useEffect(() => {
+    if (!authReady || !user || !snapshot || !workspaceHydratedRef.current) return;
+
+    const uid = user.uid;
+    const identityMd = (snapshot.files.identityMd || '').slice(0, 12_000);
+    const soulMd = (snapshot.files.soulMd || '').slice(0, 12_000);
+    const userMd = (snapshot.files.userMd || '').slice(0, 12_000);
+    const memoryMd = (snapshot.files.memoryMd || '').slice(0, 40_000);
+
+    const boundedJson = (arr: unknown[], maxBytes: number): string => {
+      let slice = arr;
+      let serialized = JSON.stringify(slice);
+      while (serialized.length > maxBytes && slice.length > 0) {
+        slice = slice.slice(0, Math.floor(slice.length * 0.75));
+        serialized = JSON.stringify(slice);
+      }
+      return serialized.length <= maxBytes ? serialized : '[]';
+    };
+
+    const memoryJson = boundedJson(snapshot.memory, 180_000);
+    const goalsJson = boundedJson(snapshot.goals, 60_000);
+    const schedulesJson = boundedJson(snapshot.schedules, 60_000);
+
+    const signature = `${identityMd.length}|${soulMd.length}|${userMd.length}|${memoryJson}|${goalsJson}|${schedulesJson}`;
+    if (signature === lastSavedWorkspaceHashRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const wsRef = doc(db, 'users', uid, 'workspace', 'state');
+        const existing = await getDoc(wsRef);
+        const payload = {
+          identityMd,
+          soulMd,
+          userMd,
+          memoryMd,
+          memoryJson,
+          goalsJson,
+          schedulesJson,
+          updatedAt: serverTimestamp(),
+        };
+        if (!existing.exists()) {
+          await setDoc(wsRef, {
+            uid,
+            ...payload,
+            createdAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(wsRef, payload);
+        }
+        lastSavedWorkspaceHashRef.current = signature;
+      } catch {
+        // Non-blocking cloud backup
+      }
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [authReady, user, snapshot]);
 
   // Persist lightweight thread mirror locally (strip large SVG strings to avoid quota issues)
   useEffect(() => {
@@ -486,7 +596,7 @@ export default function App() {
 
   const fetchWorkspace = useCallback(async () => {
     try {
-      const res = await fetch('/api/workspace');
+      const res = await apiFetch('/api/workspace');
       if (!res.ok) return;
       const ws = (await res.json()) as WorkspaceSnapshot;
       setSnapshot(ws);
@@ -497,11 +607,11 @@ export default function App() {
   }, [syncProactiveReportsIntoMainChat]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user && !localGuestMode) return;
     fetchWorkspace();
     const timer = window.setInterval(fetchWorkspace, 25_000);
     return () => window.clearInterval(timer);
-  }, [fetchWorkspace, user]);
+  }, [fetchWorkspace, user, localGuestMode]);
 
   // Cleanup audio on unmount
   useEffect(() => {
@@ -540,7 +650,7 @@ export default function App() {
     const currentMd = snapshot?.files.identityMd || `# Identity\n\n- Name: ${nextName}\n`;
     const updatedMd = updateNameInIdentity(currentMd, nextName);
     try {
-      const res = await fetch('/api/workspace/files/identityMd', {
+      const res = await apiFetch('/api/workspace/files/identityMd', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: updatedMd }),
@@ -570,7 +680,7 @@ export default function App() {
       updatedAt: Date.now(),
     });
     try {
-      const res = await fetch(`/api/schedules/${encodeURIComponent(jobId)}/run`, {
+      const res = await apiFetch(`/api/schedules/${encodeURIComponent(jobId)}/run`, {
         method: 'POST',
       });
       const data = await res.json();
@@ -613,7 +723,7 @@ export default function App() {
     if (decidingApprovalId) return;
     setDecidingApprovalId(approvalId);
     try {
-      const res = await fetch(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, {
+      const res = await apiFetch(`/api/approvals/${encodeURIComponent(approvalId)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision }),
@@ -698,7 +808,7 @@ export default function App() {
             reader.readAsDataURL(blob);
           });
 
-          const res = await fetch('/api/voice/transcribe', {
+          const res = await apiFetch('/api/voice/transcribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ audioBase64: base64, mimeType: preferredMime }),
@@ -777,7 +887,7 @@ export default function App() {
     activeAudioRef.current?.pause();
     setSpeakingMsgId(msgId);
     try {
-      const res = await fetch('/api/voice/speak', {
+      const res = await apiFetch('/api/voice/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: content }),
@@ -902,7 +1012,7 @@ export default function App() {
     try {
       // ---- IMAGE GENERATION ROUTE ----
       if (effectiveMode === 'image') {
-        const res = await fetch('/api/media/image', {
+        const res = await apiFetch('/api/media/image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt: content, aspectRatio: imageRatio }),
@@ -951,7 +1061,7 @@ export default function App() {
 
       // ---- VIDEO GENERATION ROUTE ----
       if (effectiveMode === 'video') {
-        const res = await fetch('/api/media/video', {
+        const res = await apiFetch('/api/media/video', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ prompt: content, aspectRatio: videoRatio }),
@@ -999,7 +1109,7 @@ export default function App() {
       }
 
       // ---- STANDARD STREAMING AGENT CHAT ----
-      const response = await fetch('/api/chat/stream', {
+      const response = await apiFetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1173,11 +1283,11 @@ export default function App() {
   }
 
   // Sign Up & Log In Gateway
-  if (!user) {
-    return <AuthScreen />;
+  if (!user && !localGuestMode) {
+    return <AuthScreen onContinueLocal={() => setLocalGuestMode(true)} />;
   }
 
-  const userInitial = (user.displayName || user.email || 'A').charAt(0).toUpperCase();
+  const userInitial = (user?.displayName || user?.email || 'A').charAt(0).toUpperCase();
   const formatTimer = (secs: number) =>
     `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
@@ -1319,10 +1429,10 @@ export default function App() {
         </div>
       </div>
 
-      {/* Signed-in Account Footer */}
+      {/* Signed-in / Local Account Footer */}
       <div className="px-3 py-3 border-t border-[#F3F4F6] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          {user.photoURL ? (
+          {user?.photoURL ? (
             <img
               src={user.photoURL}
               alt={user.displayName || 'Account'}
@@ -1336,22 +1446,36 @@ export default function App() {
           )}
           <div className="min-w-0">
             <div className="text-xs font-semibold text-[#111827] truncate">
-              {user.displayName || 'Achievers Member'}
+              {user ? user.displayName || 'Achievers Member' : 'Local workspace'}
             </div>
             <div className="text-[11px] text-[#6B7280] font-mono tabular-nums">
               {snapshot?.memory.length ?? 0} in memory
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => signOut(auth)}
-          title="Sign out"
-          aria-label="Sign out"
-          className="p-1.5 text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] rounded-full transition-colors shrink-0 cursor-pointer"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+        {user ? (
+          <button
+            type="button"
+            onClick={() => {
+              clearLocalSession();
+              setSnapshot(null);
+              signOut(auth);
+            }}
+            title="Sign out"
+            aria-label="Sign out"
+            className="p-1.5 text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] rounded-full transition-colors shrink-0 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setLocalGuestMode(false)}
+            className="px-2.5 py-1 text-[11px] font-medium text-[#111827] bg-[#F3F4F6] hover:bg-[#E5E7EB] rounded-full transition-colors shrink-0 cursor-pointer"
+          >
+            Sign in
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1529,7 +1653,7 @@ export default function App() {
                   <BabyLionAvatar mood={activity.mood} />
                 </div>
                 <h1 className="text-xl font-bold tracking-tight text-[#111827]">
-                  Hi {user.displayName?.split(' ')[0] || 'there'}, I&apos;m {companionName}
+                  Hi {user?.displayName?.split(' ')[0] || 'there'}, I&apos;m {companionName}
                 </h1>
                 <p className="mt-1.5 text-sm text-[#6B7280] max-w-md">
                   Talk with your microphone, verify any live link, scout clients into memory, or generate custom images and animated videos.
@@ -1658,15 +1782,21 @@ export default function App() {
                                   </div>
                                 </div>
                               </div>
-                              <a
-                                href={msg.artifact.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-[#E5E7EB] rounded-lg text-[#111827] hover:bg-[#F3F4F6] shrink-0"
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadAuthenticatedFile(
+                                    msg.artifact!.url,
+                                    msg.artifact!.filename || 'artifact.md'
+                                  ).catch((e) =>
+                                    setError(e instanceof Error ? e.message : 'Download failed.')
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-[#E5E7EB] rounded-lg text-[#111827] hover:bg-[#F3F4F6] shrink-0 cursor-pointer"
                               >
-                                <span>Open file</span>
+                                <span>Download file</span>
                                 <ExternalLink className="w-3 h-3" />
-                              </a>
+                              </button>
                             </div>
                           )}
 
